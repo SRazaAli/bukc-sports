@@ -19,12 +19,14 @@
  * borrow logic, validation, or API calls were touched — only the wrapper
  * and styling.
  */
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useMemo, useState, useCallback } from 'react';
 import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../lib/auth.js';
 import { listTypes, listSportCategories, type EquipmentType, type SportCategory } from '../inventory/api.js';
 import { submitRequest } from './api.js';
-import { getKitPack, submitKitBorrowRequest, type KitPack } from '../availability/kitPackApi.js';
+import {
+  getKitPack, submitKitBorrowRequest, kitDurationLabel, kitDurationList, KIT_DURATIONS_MINUTES, type KitPack,
+} from '../availability/kitPackApi.js';
 import { ApiRequestError } from '../../lib/api.js';
 import { HideInAppShell } from '../../components/AppShellContext.js';
 
@@ -173,6 +175,25 @@ function L({ label, children }: { label: string; children: React.ReactNode }) {
 }
 
 // ─── Kit request form ─────────────────────────────────────────────────────────
+// Kit borrow has its own rules: the window must be exactly 1 hr, 1 hr 30 min
+// or 2 hr (no in-between). Each item's own borrow limit does NOT apply — only
+// the kit window counts. The time is checked as soon as either time changes.
+
+const hhmmToMin = (v: string) => { const [h, m] = v.split(':').map(Number); return (h ?? 0) * 60 + (m ?? 0); };
+
+/** Local date + time → ISO (the student picks Pakistan time, the server stores UTC). */
+const localToISO = (date: string, time: string) => new Date(`${date}T${time}`).toISOString();
+
+function kitTimeError(startTime: string, endTime: string, allowed: number[]): string | null {
+  if (!startTime || !endTime) return 'Pick a start and return time.';
+  const minutes = hhmmToMin(endTime) - hhmmToMin(startTime);
+  if (minutes <= 0) return 'Return time must be after start time.';
+  if (!allowed.includes(minutes)) {
+    return `Kit borrow must be exactly ${kitDurationList(allowed)}. You picked ${kitDurationLabel(minutes)}.`;
+  }
+  if (hhmmToMin(endTime) > CLOSE_HH * 60) return `The sports office closes at ${CLOSE_HH}:00 — pick an earlier start time.`;
+  return null;
+}
 
 function KitRequestForm({ cats, initialSportId, onDone, onError }: {
   cats: SportCategory[];
@@ -185,8 +206,19 @@ function KitRequestForm({ cats, initialSportId, onDone, onError }: {
   const [kitLoading, setKitLoading] = useState(false);
   const [date, setDate] = useState(todayStr);
   const [startTime, setStartTime] = useState(smartStart);
-  const [endTime, setEndTime] = useState(() => smartEnd(smartStart(), 480));
+  const [endTime, setEndTime] = useState(() => smartEnd(smartStart(), KIT_DURATIONS_MINUTES[0]!));
   const [submitting, setSubmitting] = useState(false);
+
+  const allowed = kitPack?.allowedDurationsMinutes?.length ? kitPack.allowedDurationsMinutes : KIT_DURATIONS_MINUTES;
+  const timeError = useMemo(() => kitTimeError(startTime, endTime, allowed), [startTime, endTime, allowed]);
+  const pickedMinutes = hhmmToMin(endTime) - hhmmToMin(startTime);
+
+  // Moving the start keeps the chosen duration if it was valid; otherwise defaults to 1 hr.
+  function handleKitStartChange(val: string) {
+    const keep = allowed.includes(pickedMinutes) ? pickedMinutes : allowed[0]!;
+    setStartTime(val);
+    if (val) setEndTime(toHHMM(Math.min(hhmmToMin(val) + keep, 23 * 60 + 59)));
+  }
 
   useEffect(() => {
     if (!sportId) { setKitPack(null); return; }
@@ -201,10 +233,11 @@ function KitRequestForm({ cats, initialSportId, onDone, onError }: {
     e.preventDefault();
     if (!sportId) { onError('Select a sport first.'); return; }
     if (!kitPack?.canRequestAll) { onError('Not all items in this kit are available.'); return; }
+    if (timeError) return; // already shown under the time fields
     setSubmitting(true);
     try {
-      const requestedStartAt = `${date}T${startTime}:00.000Z`;
-      const requestedReturnAt = `${date}T${endTime}:00.000Z`;
+      const requestedStartAt = localToISO(date, startTime);
+      const requestedReturnAt = localToISO(date, endTime);
       const res = await submitKitBorrowRequest({ sportCategoryId: sportId, requestedStartAt, requestedReturnAt });
       onDone(res.message);
       setSportId(0); setKitPack(null);
@@ -297,6 +330,10 @@ function KitRequestForm({ cats, initialSportId, onDone, onError }: {
 
             {kitPack.canRequestAll && (
               <>
+                <div style={ruleBanner} role="note">
+                  <ClockSmallIcon /> You can borrow a kit pack for <b>{kitDurationList(allowed)}</b> only.
+                  The kit's own timing applies, not each item's.
+                </div>
                 <div style={dateTimeRow}>
                   <div style={dtTile}>
                     <span style={dtTileLabel}><CalendarSmallIcon /> Date</span>
@@ -305,16 +342,24 @@ function KitRequestForm({ cats, initialSportId, onDone, onError }: {
                   <div style={dtTile}>
                     <span style={dtTileLabel}><ClockSmallIcon /> Start time</span>
                     <input className="mb-input" type="time" style={dtInput} value={startTime} min={nowMinTime(date)} max="17:00" step={300}
-                      onChange={(e) => { setStartTime(e.target.value); setEndTime(smartEnd(e.target.value, 480)); }} required />
+                      onChange={(e) => handleKitStartChange(e.target.value)} required />
                   </div>
                   <div style={dtTile}>
                     <span style={dtTileLabel}><ClockSmallIcon /> Return by</span>
-                    <input className="mb-input" type="time" style={dtInput} value={endTime} min={startTime} max="17:00" step={300}
+                    <input className="mb-input" type="time" style={timeError ? { ...dtInput, color: '#B91C1C' } : dtInput}
+                      value={endTime} min={startTime} max="17:00" step={300}
+                      aria-invalid={!!timeError} aria-describedby="kit-time-msg"
                       onChange={(e) => setEndTime(e.target.value)} required />
                   </div>
                 </div>
 
-                <button type="submit" className="mb-btn-primary" style={{ ...primaryBtn, ...(submitting ? primaryBtnDisabled : {}) }} disabled={submitting}>
+                <div id="kit-time-msg" aria-live="polite">
+                  {timeError
+                    ? <p style={timeErrorTxt} role="alert">{timeError}</p>
+                    : <p style={timeOkTxt}>Duration: {kitDurationLabel(pickedMinutes)}</p>}
+                </div>
+
+                <button type="submit" className="mb-btn-primary" style={{ ...primaryBtn, ...(submitting || timeError ? primaryBtnDisabled : {}) }} disabled={submitting || !!timeError}>
                   <SendIcon /> {submitting ? 'Submitting…' : `Request Full ${kitPack.sportCategoryName} Kit`}
                 </button>
               </>
@@ -493,6 +538,9 @@ const kitSummaryTitle: React.CSSProperties = { display: 'inline-flex', alignItem
 const kitItemList: React.CSSProperties = { margin: 0, padding: 0, listStyle: 'none', display: 'flex', flexDirection: 'column', gap: 8 };
 const kitItemLi: React.CSSProperties = { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 };
 const kitItemName: React.CSSProperties = { fontSize: 13, color: palette.navy900, display: 'flex', alignItems: 'center', gap: 6 };
+const ruleBanner: React.CSSProperties = { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', fontSize: 13, color: palette.accent, background: palette.accentSoft, border: `1px solid ${palette.accent}30`, borderRadius: 10, padding: '9px 12px', marginBottom: 12 };
+const timeErrorTxt: React.CSSProperties = { margin: '8px 0 12px', fontSize: 13, fontWeight: 600, color: '#B91C1C', background: '#FDECEC', border: '1px solid #F3CACA', borderRadius: 8, padding: '7px 10px' };
+const timeOkTxt: React.CSSProperties = { margin: '8px 0 12px', fontSize: 13, color: palette.slate500 };
 const kitWarning: React.CSSProperties = { margin: '10px 0 0', fontSize: 12, color: '#9A6412', padding: '6px 10px', background: '#FDF1E3', borderRadius: 8 };
 
 // Right column: preview / stats / date-time

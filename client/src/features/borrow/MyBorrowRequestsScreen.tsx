@@ -147,7 +147,7 @@ function RequestCard({ g, now }: { g: Group; now: number }) {
   const loan = g.items.find((i) => i.actual_start_at && !i.actual_return_at);
   let hint: React.ReactNode = null;
   if (g.stage === 'PENDING') hint = 'Waiting for the coordinator to review your request.';
-  if (g.stage === 'READY_TO_COLLECT') hint = <>Bring your <b>university card</b> to the sports office on <b>{dateFmt(g.start)}</b> between <b>{timeFmt(g.start)} – {timeFmt(g.end)}</b> to collect it.</>;
+  if (g.stage === 'READY_TO_COLLECT') hint = <>Bring your <b>university card</b> to the sports office on <b>{dateFmt(g.start)}</b> between <b>{timeFmt(g.start)} – {timeFmt(g.end)}</b> to collect {lead.kit_sport_name ? `the ${lead.kit_sport_name} kit` : 'it'}.</>;
   if (g.stage === 'ON_LOAN' && loan?.agreed_return_at) hint = <>Out for <b>{formatDuration(now - new Date(loan.actual_start_at!).getTime())}</b> · return by <b>{timeFmt(loan.agreed_return_at)}</b>.</>;
   if (g.stage === 'OVERDUE' && loan?.agreed_return_at) hint = <>Late by <b>{formatDuration(now - new Date(loan.agreed_return_at).getTime())}</b> — please return it to the sports office now.</>;
   if (g.stage === 'REJECTED' && lead.rejection_reason) hint = <>Reason: {lead.rejection_reason}</>;
@@ -158,6 +158,7 @@ function RequestCard({ g, now }: { g: Group; now: number }) {
     <li className={`mbr-card is-${g.stage.toLowerCase()}`} style={{ ['--c' as string]: st.fg }}>
       <div className="mbr-card-top">
         <div className="mbr-items">
+          {lead.kit_sport_name && <span className="mbr-item" style={{ fontWeight: 800 }}>Kit borrow — {lead.kit_sport_name}</span>}
           {g.items.map((i) => (
             <span key={i.borrow_request_id} className="mbr-item">
               {i.equipment_type_name}

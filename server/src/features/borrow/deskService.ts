@@ -66,9 +66,10 @@ export async function getDeskOverview() {
     borrow_request_id: string; request_group_id: string; requested_start_at: Date; requested_return_at: Date;
     decided_at: Date | null; equipment_type_id: number; equipment_type_name: string; lending_unit: 'SINGLE' | 'PAIR';
     student_id: string; student_name: string; student_email: string; enrollment_no: string | null; department: string | null;
-    available_units: string;
+    available_units: string; kit_sport_name: string | null;
   }>`
     SELECT br.borrow_request_id, br.request_group_id, br.requested_start_at, br.requested_return_at, br.decided_at,
+           ks.name AS kit_sport_name,
            br.equipment_type_id, et.name AS equipment_type_name, et.lending_unit::text AS lending_unit,
            u.user_id AS student_id, u.full_name AS student_name, u.email AS student_email,
            sp.enrollment_no, sp.department, coalesce(va.available_units, 0) AS available_units
@@ -77,6 +78,7 @@ export async function getDeskOverview() {
       JOIN app_user u ON u.user_id = br.requested_by
       LEFT JOIN student_profile sp ON sp.user_id = u.user_id
       LEFT JOIN v_article_availability va ON va.equipment_type_id = br.equipment_type_id
+      LEFT JOIN sport_category ks ON ks.sport_category_id = br.kit_sport_category_id
      WHERE br.status = 'APPROVED'
        AND NOT EXISTS (SELECT 1 FROM borrow_transaction bt WHERE bt.borrow_request_id = br.borrow_request_id)
        AND br.requested_return_at > now() - interval '1 day'
@@ -85,12 +87,14 @@ export async function getDeskOverview() {
   const groups = new Map<string, {
     groupId: string; studentId: string; studentName: string; studentEmail: string;
     enrollmentNo: string | null; department: string | null; approvedAt: Date | null;
+    kitSportName: string | null;
     startAt: Date; returnAt: Date; items: Array<{ borrowRequestId: string; equipmentTypeId: number; equipmentTypeName: string; lendingUnit: 'SINGLE' | 'PAIR'; availableUnits: number }>;
   }>();
   for (const r of rows.rows) {
     const g = groups.get(r.request_group_id) ?? {
       groupId: r.request_group_id, studentId: r.student_id, studentName: r.student_name, studentEmail: r.student_email,
       enrollmentNo: r.enrollment_no, department: r.department, approvedAt: r.decided_at,
+      kitSportName: r.kit_sport_name,
       startAt: r.requested_start_at, returnAt: r.requested_return_at, items: [],
     };
     g.items.push({ borrowRequestId: r.borrow_request_id, equipmentTypeId: r.equipment_type_id,
@@ -169,9 +173,10 @@ export async function listActiveDetailed() {
     borrow_txn_id: string; status: string; path: string; agreed_start_at: Date; agreed_return_at: Date; actual_start_at: Date;
     equipment_type_name: string; borrower_user_id: string | null; borrower_name: string | null; borrower_email: string | null;
     enrollment_no: string | null; department: string | null; guest_name: string | null; guest_id_number: string | null;
-    barcodes: string | null; lent_by_name: string | null;
+    barcodes: string | null; lent_by_name: string | null; request_group_id: string | null; kit_sport_name: string | null;
   }>`
     SELECT bt.borrow_txn_id, bt.status::text AS status, bt.path::text AS path, bt.agreed_start_at, bt.agreed_return_at, bt.actual_start_at,
+           br.request_group_id, ks.name AS kit_sport_name,
            et.name AS equipment_type_name, bt.borrower_user_id, u.full_name AS borrower_name, u.email AS borrower_email,
            sp.enrollment_no, sp.department, g.full_name AS guest_name, g.id_number AS guest_id_number,
            (SELECT string_agg(a.barcode, ', ' ORDER BY a.barcode) FROM borrow_transaction_article bta
@@ -184,6 +189,8 @@ export async function listActiveDetailed() {
       LEFT JOIN student_profile sp ON sp.user_id = bt.borrower_user_id
       LEFT JOIN guest_borrower g ON g.guest_borrower_id = bt.guest_borrower_id
       LEFT JOIN app_user lb ON lb.user_id = bt.lent_by
+      LEFT JOIN borrow_request br ON br.borrow_request_id = bt.borrow_request_id
+      LEFT JOIN sport_category ks ON ks.sport_category_id = br.kit_sport_category_id
      WHERE bt.status IN ('ACTIVE', 'OVERDUE', 'INCOMPLETE')
      ORDER BY bt.agreed_return_at`.execute(db);
   return { transactions: r.rows, now: new Date().toISOString() };
@@ -199,9 +206,9 @@ export async function listOnLoan() {
     borrow_txn_id: string; request_group_id: string | null; status: string; path: string;
     agreed_start_at: Date; agreed_return_at: Date; actual_start_at: Date; equipment_type_name: string;
     borrower_name: string | null; borrower_email: string | null; enrollment_no: string | null; department: string | null;
-    guest_name: string | null; guest_id_number: string | null; barcodes: string | null;
+    guest_name: string | null; guest_id_number: string | null; barcodes: string | null; kit_sport_name: string | null;
   }>`
-    SELECT bt.borrow_txn_id, br.request_group_id, bt.status::text AS status, bt.path::text AS path,
+    SELECT bt.borrow_txn_id, br.request_group_id, ks.name AS kit_sport_name, bt.status::text AS status, bt.path::text AS path,
            bt.agreed_start_at, bt.agreed_return_at, bt.actual_start_at, et.name AS equipment_type_name,
            u.full_name AS borrower_name, u.email AS borrower_email, sp.enrollment_no, sp.department,
            g.full_name AS guest_name, g.id_number AS guest_id_number,
@@ -211,6 +218,7 @@ export async function listOnLoan() {
       FROM borrow_transaction bt
       JOIN equipment_type et ON et.equipment_type_id = bt.equipment_type_id
       LEFT JOIN borrow_request br ON br.borrow_request_id = bt.borrow_request_id
+      LEFT JOIN sport_category ks ON ks.sport_category_id = br.kit_sport_category_id
       LEFT JOIN app_user u ON u.user_id = bt.borrower_user_id
       LEFT JOIN student_profile sp ON sp.user_id = bt.borrower_user_id
       LEFT JOIN guest_borrower g ON g.guest_borrower_id = bt.guest_borrower_id
@@ -221,6 +229,7 @@ export async function listOnLoan() {
   const groups = new Map<string, {
     key: string; txnIds: string[]; borrowerName: string; borrowerEmail: string | null; enrollmentNo: string | null;
     department: string | null; isGuest: boolean; guestIdNumber: string | null; path: string;
+    kitSportName: string | null; requestGroupId: string | null;
     startAt: Date; returnAt: Date; items: Array<{ equipmentTypeName: string; barcodes: string | null }>; overdue: boolean;
   }>();
   for (const t of r.rows) {
@@ -228,7 +237,8 @@ export async function listOnLoan() {
     const g = groups.get(key) ?? {
       key, txnIds: [], borrowerName: t.borrower_name ?? t.guest_name ?? 'Unknown borrower', borrowerEmail: t.borrower_email,
       enrollmentNo: t.enrollment_no, department: t.department, isGuest: !t.borrower_name && !!t.guest_name,
-      guestIdNumber: t.guest_id_number, path: t.path, startAt: t.agreed_start_at, returnAt: t.agreed_return_at, items: [], overdue: false,
+      guestIdNumber: t.guest_id_number, path: t.path, kitSportName: t.kit_sport_name, requestGroupId: t.request_group_id,
+      startAt: t.agreed_start_at, returnAt: t.agreed_return_at, items: [], overdue: false,
     };
     g.txnIds.push(t.borrow_txn_id);
     g.items.push({ equipmentTypeName: t.equipment_type_name, barcodes: t.barcodes });
@@ -282,8 +292,9 @@ export async function myHistory(studentId: string) {
     borrow_request_id: string; request_group_id: string; status: string; requested_start_at: Date; requested_return_at: Date;
     submitted_at: Date; decided_at: Date | null; rejection_reason: string | null; equipment_type_name: string;
     txn_status: string | null; actual_start_at: Date | null; agreed_return_at: Date | null; actual_return_at: Date | null; barcodes: string | null;
+    kit_sport_name: string | null;
   }>`
-    SELECT br.borrow_request_id, br.request_group_id, br.status::text AS status, br.requested_start_at, br.requested_return_at,
+    SELECT br.borrow_request_id, br.request_group_id, ks.name AS kit_sport_name, br.status::text AS status, br.requested_start_at, br.requested_return_at,
            br.submitted_at, br.decided_at, br.rejection_reason, et.name AS equipment_type_name,
            bt.status::text AS txn_status, bt.actual_start_at, bt.agreed_return_at, bt.actual_return_at,
            (SELECT string_agg(a.barcode, ', ' ORDER BY a.barcode) FROM borrow_transaction_article bta
@@ -291,6 +302,7 @@ export async function myHistory(studentId: string) {
       FROM borrow_request br
       JOIN equipment_type et ON et.equipment_type_id = br.equipment_type_id
       LEFT JOIN borrow_transaction bt ON bt.borrow_request_id = br.borrow_request_id
+      LEFT JOIN sport_category ks ON ks.sport_category_id = br.kit_sport_category_id
      WHERE br.requested_by = ${studentId}
      ORDER BY br.submitted_at DESC`.execute(db);
 

@@ -15,6 +15,11 @@
  *      Usage History records Completed — Earlier (well before the end),
  *      Completed (last 10 min of the window) or Completed — Late (after it).
  *   No lending on Saturdays/Sundays or once the window has ended.
+ *
+ * Kit borrow (kit_sport_name set): shown as ONE request "Kit borrow — <sport>".
+ * The review panel lists only the kit's items, with one Approve (and Reject).
+ * Lending uses the same card check. On loan, a kit is closed with "Return kit"
+ * (a condition per item) instead of "Submitted".
  */
 import { useEffect, useState, useCallback } from 'react';
 import { Navigate } from 'react-router-dom';
@@ -30,8 +35,10 @@ import {
 import {
   getDeskOverview, lendWithCard, normalizeEnrollment, notifyBorrowBadgesChanged,
   listOnLoan, markSubmitted, previewOutcome, OUTCOME_LABEL,
+  kitTitle,
   type DeskOverview, type ReadyGroup, type OnLoanGroup,
 } from './deskApi.js';
+import { KitReturnPanel, type KitReturnTarget } from './KitReturnPanel.js';
 import { listTypes, type EquipmentType } from '../inventory/api.js';
 import { ApiRequestError } from '../../lib/api.js';
 
@@ -79,6 +86,7 @@ function groupItems(queue: QueueItem[]): QueueGroup[] {
         items: [item],
         submittedAt: item.submitted_at,
         isBadSport: item.is_bad_sport,
+        kitSportName: item.kit_sport_name ?? null,
       });
     }
   }
@@ -91,19 +99,47 @@ function groupItems(queue: QueueItem[]): QueueGroup[] {
 /** Everything the lend form needs — built from a pending group or an approved one. */
 interface LendTarget {
   groupId: string; studentName: string; studentEmail: string; enrollmentNo: string | null;
+  kitSportName: string | null;
   startAt: string; returnAt: string;
   items: Array<{ typeId: number; typeName: string; lendingUnit: 'SINGLE' | 'PAIR' }>;
 }
 const targetFromPending = (g: QueueGroup, enrollmentNo: string | null): LendTarget => ({
   groupId: g.groupId, studentName: g.studentName, studentEmail: g.studentEmail, enrollmentNo,
+  kitSportName: g.kitSportName,
   startAt: g.items[0]!.requested_start_at, returnAt: g.items[0]!.requested_return_at,
   items: g.items.map((i) => ({ typeId: i.equipment_type_id, typeName: i.equipment_type_name, lendingUnit: i.lending_unit })),
 });
 const targetFromReady = (g: ReadyGroup): LendTarget => ({
   groupId: g.groupId, studentName: g.studentName, studentEmail: g.studentEmail, enrollmentNo: g.enrollmentNo,
+  kitSportName: g.kitSportName ?? null,
   startAt: g.startAt, returnAt: g.returnAt,
   items: g.items.map((i) => ({ typeId: i.equipmentTypeId, typeName: i.equipmentTypeName, lendingUnit: i.lendingUnit })),
 });
+
+/** A kit on loan → what the Return kit panel needs. Items line up with txnIds (same server loop). */
+const kitReturnFromLoan = (g: OnLoanGroup): KitReturnTarget => ({
+  groupId: g.requestGroupId!, sportName: g.kitSportName!, borrowerName: g.borrowerName,
+  subtitle: g.enrollmentNo ?? g.borrowerEmail ?? '', returnAt: g.returnAt,
+  items: g.txnIds.map((id, i) => ({ borrowTxnId: id, equipmentTypeName: g.items[i]?.equipmentTypeName ?? 'Item', barcodes: g.items[i]?.barcodes ?? null })),
+});
+
+/** Items cell: kit → "Kit borrow — Cricket" + item names; otherwise the item names. */
+function ItemsCell({ kitSportName, names, count }: { kitSportName: string | null; names: string[]; count: number }) {
+  if (kitSportName) {
+    return (
+      <>
+        <span style={kitNameTxt}>{kitTitle(kitSportName)}</span><span style={kitTag}>Kit</span>
+        <span style={{ display: 'block', color: '#6b7280', fontSize: 12, marginTop: 2 }}>{names.join(' · ')}</span>
+      </>
+    );
+  }
+  return (
+    <>
+      {count > 1 && <span style={countBadge}>{count}</span>}
+      <span style={itemNames}>{names.join(', ')}</span>
+    </>
+  );
+}
 
 /** Case-insensitive match on name, email or enrollment (dashes optional). */
 function matches(q: string, name: string, email: string, enrollment: string | null) {
@@ -129,6 +165,7 @@ export default function BorrowQueueScreen() {
   const [onLoan, setOnLoan] = useState<OnLoanGroup[] | null>(null);
   const [confirmSubmit, setConfirmSubmit] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState<string | null>(null);
+  const [kitReturn, setKitReturn] = useState<KitReturnTarget | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -145,6 +182,7 @@ export default function BorrowQueueScreen() {
   useBackStep(!!selectedGroup, () => setSelectedGroup(null));
   useBackStep(!!lendingGroup, () => setLendingGroup(null));
   useBackStep(showWalkin, () => setShowWalkin(false));
+  useBackStep(!!kitReturn, () => setKitReturn(null));
 
   if (loading) return <NavyShell><p /></NavyShell>;
   if (!user) return <Navigate to="/" replace />;
@@ -177,6 +215,23 @@ export default function BorrowQueueScreen() {
   const syncedGroup = selectedGroup
     ? groups.find((g) => g.groupId === selectedGroup.groupId) ?? null
     : null;
+
+  // Return kit view
+  if (kitReturn) {
+    return (
+      <NavyShell>
+        <div style={wrap}>
+          {error && <div style={box.err}>{error}</div>}
+          <KitReturnPanel
+            target={kitReturn}
+            onBack={() => setKitReturn(null)}
+            onDone={(m) => { setKitReturn(null); flash.ok(m); }}
+            onError={flash.err}
+          />
+        </div>
+      </NavyShell>
+    );
+  }
 
   // Lend view
   if (lendingGroup) {
@@ -252,8 +307,7 @@ export default function BorrowQueueScreen() {
                           <span style={sEmail}>{g.enrollmentNo ?? 'No enrollment no.'}{g.department ? ` · ${g.department}` : ''}</span>
                         </td>
                         <td style={td}>
-                          {g.items.length > 1 && <span style={countBadge}>{g.items.length}</span>}
-                          <span style={itemNames}>{g.items.map((i) => i.equipmentTypeName).join(', ')}</span>
+                          <ItemsCell kitSportName={g.kitSportName ?? null} names={g.items.map((i) => i.equipmentTypeName)} count={g.items.length} />
                         </td>
                         <td style={td}>
                           {fmtDate(g.startAt)}{lendState(g.startAt, g.returnAt).today && <span style={todayTag}>Today</span>}<br />
@@ -266,7 +320,7 @@ export default function BorrowQueueScreen() {
                             title={g.message ?? 'Check the university card and hand over the equipment'}
                             onClick={() => setLendingGroup(targetFromReady(g))}
                           >
-                            Lend
+                            {g.kitSportName ? 'Lend kit' : 'Lend'}
                           </button>
                           {!g.lendable && g.message && <span style={lockNote}>{g.message}</span>}
                         </td>
@@ -308,8 +362,7 @@ export default function BorrowQueueScreen() {
                             </span>
                           </td>
                           <td style={td}>
-                            {g.items.length > 1 && <span style={countBadge}>{g.items.length}</span>}
-                            <span style={itemNames}>{g.items.map((i) => i.equipmentTypeName).join(', ')}</span>
+                            <ItemsCell kitSportName={g.kitSportName ?? null} names={g.items.map((i) => i.equipmentTypeName)} count={g.items.length} />
                             {g.items.some((i) => i.barcodes) && (
                               <span style={{ display: 'block', color: '#6b7280', fontSize: 12, marginTop: 2 }}>
                                 {g.items.map((i) => i.barcodes).filter(Boolean).join(', ')}
@@ -322,7 +375,12 @@ export default function BorrowQueueScreen() {
                             <span style={{ color: '#6b7280', fontSize: 12 }}>{fmtTime(g.startAt)} – {fmtTime(g.returnAt)}</span>
                           </td>
                           <td style={{ ...td, textAlign: 'right', maxWidth: 260 }}>
-                            {!confirming ? (
+                            {g.kitSportName && g.requestGroupId ? (
+                              <button style={{ ...submittedBtn, whiteSpace: 'nowrap' }} onClick={() => setKitReturn(kitReturnFromLoan(g))}
+                                title="Check each item and close the whole kit">
+                                Return kit
+                              </button>
+                            ) : !confirming ? (
                               <button style={submittedBtn} onClick={() => setConfirmSubmit(g.key)}
                                 title="The student has handed the equipment back at the desk">
                                 Submitted
@@ -377,10 +435,7 @@ export default function BorrowQueueScreen() {
                             {g.isBadSport && <span style={badSportBadge}>⚠ Late returner</span>}
                           </td>
                           <td style={td}>
-                            {g.items.length > 1 && (
-                              <span style={countBadge}>{g.items.length}</span>
-                            )}
-                            <span style={itemNames}>{g.items.map((i) => i.equipment_type_name).join(', ')}</span>
+                            <ItemsCell kitSportName={g.kitSportName} names={g.items.map((i) => i.equipment_type_name)} count={g.items.length} />
                           </td>
                           <td style={td}>
                             {fmtDate(f.requested_start_at)}
@@ -441,15 +496,19 @@ function GroupReviewPanel({ group, enrollmentNo, onBack, onDone, onLend, onError
   const expired = group.items.some((i) => isExpired(i.requested_start_at));
   const first = group.items[0]!;
   const lend = lendState(first.requested_start_at, first.requested_return_at);
+  const isKit = !!group.kitSportName;
+  const kitMinutes = Math.round((new Date(first.requested_return_at).getTime() - new Date(first.requested_start_at).getTime()) / 60_000);
+  const kitDuration = kitMinutes % 60 ? `${Math.floor(kitMinutes / 60)} hr ${kitMinutes % 60} min` : `${kitMinutes / 60} hr`;
 
   async function handleApprove() {
     setBusy(true);
     try {
       await approveGroup(group.groupId);
       setDone(true);
+      const what = isKit ? `${kitTitle(group.kitSportName!)} for ${group.studentName}` : `request for ${group.studentName}`;
       onDone(lend.ok
-        ? `Approved request for ${group.studentName}. Use “Lend” under Ready to collect when they bring their university card.`
-        : `Approved request for ${group.studentName}. It can be lent on ${fmtDate(first.requested_start_at)} when they bring their university card.`);
+        ? `Approved ${what}. The student has been notified. Use “Lend” under Ready to collect when they bring their university card.`
+        : `Approved ${what}. The student has been notified. It can be lent on ${fmtDate(first.requested_start_at)} when they bring their university card.`);
     } catch (e) { onError(errMsg(e)); } finally { setBusy(false); }
   }
 
@@ -472,10 +531,12 @@ function GroupReviewPanel({ group, enrollmentNo, onBack, onDone, onLend, onError
 
       <div style={studentHeader}>
         <div>
-          <h2 style={reviewTitle}>{group.studentName}</h2>
-          <span style={reviewEmail}>{enrollmentNo ? `${enrollmentNo} · ` : ''}{group.studentEmail}</span>
+          <h2 style={reviewTitle}>{isKit ? kitTitle(group.kitSportName!) : group.studentName}</h2>
+          <span style={reviewEmail}>
+            {isKit ? `${group.studentName} · ` : ''}{enrollmentNo ? `${enrollmentNo} · ` : ''}{group.studentEmail}
+          </span>
         </div>
-        <span style={pendingBadge}>{group.items.length} item{group.items.length > 1 ? 's' : ''} pending</span>
+        <span style={pendingBadge}>{isKit ? `Kit · ${kitDuration}` : `${group.items.length} item${group.items.length > 1 ? 's' : ''} pending`}</span>
       </div>
 
       {/* Items summary */}
@@ -500,9 +561,14 @@ function GroupReviewPanel({ group, enrollmentNo, onBack, onDone, onLend, onError
         </div>
 
         <div style={{ marginBottom: 14 }}>
-          <span style={detailLabel}>Equipment</span>
+          <span style={detailLabel}>{isKit ? 'Kit pack contains' : 'Equipment'}</span>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 }}>
-            {group.items.map((item) => (
+            {isKit && group.items.map((item) => (
+              <div key={item.borrow_request_id} style={itemRow}>
+                <span style={{ fontWeight: 600, fontSize: 14 }}>{item.equipment_type_name}{item.lending_unit === 'PAIR' ? ' (pair)' : ''}</span>
+              </div>
+            ))}
+            {!isKit && group.items.map((item) => (
               <div key={item.borrow_request_id} style={itemRow}>
                 <span style={{ fontWeight: 600, fontSize: 14 }}>{item.equipment_type_name}</span>
                 <span style={{ color: '#6b7280', fontSize: 12 }}>{item.lending_unit === 'PAIR' ? 'Pair' : 'Single'} · {item.available_units} available</span>
@@ -521,24 +587,28 @@ function GroupReviewPanel({ group, enrollmentNo, onBack, onDone, onLend, onError
           <>
             <div style={actionRow}>
               <button style={busy ? { ...approveBtn, opacity: 0.6 } : approveBtn} disabled={busy} onClick={handleApprove}>
-                Approve
+                {isKit ? 'Approve kit request' : 'Approve'}
               </button>
-              <button
-                style={busy || !lend.ok ? { ...approveLendBtn, opacity: 0.45, cursor: 'not-allowed' } : approveLendBtn}
-                disabled={busy || !lend.ok}
-                title={lend.why ?? 'Student is here with their university card'}
-                onClick={() => onLend(targetFromPending(group, enrollmentNo))}
-              >
-                Lend
-              </button>
+              {!isKit && (
+                <button
+                  style={busy || !lend.ok ? { ...approveLendBtn, opacity: 0.45, cursor: 'not-allowed' } : approveLendBtn}
+                  disabled={busy || !lend.ok}
+                  title={lend.why ?? 'Student is here with their university card'}
+                  onClick={() => onLend(targetFromPending(group, enrollmentNo))}
+                >
+                  Lend
+                </button>
+              )}
               <button style={rejectOutlineBtn} disabled={busy} onClick={() => setRejectOpen(true)}>
                 Reject
               </button>
             </div>
             <p style={lockNote}>
-              {lend.ok
-                ? 'Lend only when the student is at the desk with their university card — you will check the enrollment number on the card next.'
-                : lend.why}
+              {isKit
+                ? 'One approval covers the whole kit. After approval the student is notified and collects it at the desk with their university card (Ready to collect → Lend kit).'
+                : lend.ok
+                  ? 'Lend only when the student is at the desk with their university card — you will check the enrollment number on the card next.'
+                  : lend.why}
             </p>
           </>
         )}
@@ -670,7 +740,9 @@ function GroupLendForm({ target, onBack, onDone, onError }: {
         articlesPerType[ta.typeId] = ta.selected;
       }
       await lendWithCard(target.groupId, { idCardEnrollmentNo: typed, articlesPerType });
-      onDone(`Equipment lent to ${target.studentName}. Return by ${fmtTime(target.returnAt)}.`);
+      onDone(target.kitSportName
+        ? `${kitTitle(target.kitSportName)} lent to ${target.studentName}. Return by ${fmtTime(target.returnAt)}.`
+        : `Equipment lent to ${target.studentName}. Return by ${fmtTime(target.returnAt)}.`);
     } catch (e) { onError(errMsg(e)); } finally { setBusy(false); }
   }
 
@@ -680,8 +752,8 @@ function GroupLendForm({ target, onBack, onDone, onError }: {
 
       <div style={studentHeader}>
         <div>
-          <h2 style={reviewTitle}>Lend to {target.studentName}</h2>
-          <span style={reviewEmail}>{target.enrollmentNo ? `${target.enrollmentNo} · ` : ''}{target.studentEmail}</span>
+          <h2 style={reviewTitle}>{target.kitSportName ? `Lend kit — ${target.kitSportName}` : `Lend to ${target.studentName}`}</h2>
+          <span style={reviewEmail}>{target.kitSportName ? `${target.studentName} · ` : ''}{target.enrollmentNo ? `${target.enrollmentNo} · ` : ''}{target.studentEmail}</span>
         </div>
       </div>
 
@@ -1148,6 +1220,8 @@ const td: React.CSSProperties = { padding: '12px 10px', borderBottom: '1px solid
 const sName: React.CSSProperties = { display: 'block', fontWeight: 600, color: '#111', fontSize: 14 };
 const sEmail: React.CSSProperties = { display: 'block', color: '#6b7280', fontSize: 12, marginTop: 2 };
 const badSportBadge: React.CSSProperties = { display: 'inline-block', marginTop: 4, background: '#fef3c7', color: '#92400e', borderRadius: 10, padding: '1px 7px', fontSize: 11, fontWeight: 600 };
+const kitNameTxt: React.CSSProperties = { fontWeight: 700, color: '#111', fontSize: 14 };
+const kitTag: React.CSSProperties = { display: 'inline-block', marginLeft: 6, background: '#EDE9FE', color: '#5B21B6', borderRadius: 10, padding: '1px 8px', fontSize: 11, fontWeight: 700 };
 const countBadge: React.CSSProperties = { display: 'inline-block', background: '#e0e7ff', color: '#3730a3', borderRadius: 12, padding: '1px 8px', fontSize: 12, fontWeight: 700, marginRight: 8 };
 const itemNames: React.CSSProperties = { color: '#374151', fontSize: 13 };
 

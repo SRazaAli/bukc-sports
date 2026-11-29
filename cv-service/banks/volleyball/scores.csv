@@ -1,0 +1,30 @@
+file,true_grade,health_score,predicted_label
+volleyball\test\healthy\VB_healthyTest_01.jpg,GOOD,86,GOOD
+volleyball\test\healthy\VB_healthyTest_03.jpg,GOOD,100,GOOD
+volleyball\test\healthy\VB_healthyTest_04.jpg,GOOD,100,GOOD
+volleyball\test\healthy\VB_healthyTest_05.jpg,GOOD,100,GOOD
+volleyball\test\healthy\VB_healthyTest_06.jpg,GOOD,100,GOOD
+volleyball\test\healthy\VB_healthyTest_07.jpg,GOOD,80,GOOD
+volleyball\test\healthy\VB_healthyTest_08.jpg,GOOD,100,GOOD
+volleyball\test\healthy\VB_healthyTest_10.jpg,GOOD,100,GOOD
+volleyball\test\healthy\VB_healthyTest_11.jpg,GOOD,100,GOOD
+volleyball\test\healthy\VB_healthyTest_13.jpg,GOOD,100,GOOD
+volleyball\test\healthy\VB_healthyTest_15.jpg,GOOD,100,GOOD
+volleyball\test\damaged\fair\Screenshot 2026-11-13 233425.png,FAIR,100,GOOD
+volleyball\test\damaged\fair\Screenshot 2026-11-13 233511.png,FAIR,100,GOOD
+volleyball\test\damaged\fair\Screenshot 2026-11-13 233547.png,FAIR,100,GOOD
+volleyball\test\damaged\fair\Screenshot 2026-11-13 233620.png,FAIR,100,GOOD
+volleyball\test\damaged\fair\Screenshot 2026-11-13 233715.png,FAIR,10,REPLACE
+volleyball\test\damaged\fair\Screenshot 2026-11-13 233819.png,FAIR,47,POOR
+volleyball\test\damaged\poor\Screenshot 2026-11-13 234326.png,POOR,27,POOR
+volleyball\test\damaged\poor\Screenshot 2026-11-13 234403.png,POOR,27,POOR
+volleyball\test\damaged\poor\Screenshot 2026-11-13 234555.png,POOR,59,POOR
+volleyball\test\damaged\poor\Screenshot 2026-11-13 234635.png,POOR,27,POOR
+volleyball\test\damaged\replace\Screenshot 2026-11-13 233907.png,REPLACE,0,REPLACE
+volleyball\test\damaged\replace\Screenshot 2026-11-13 233957.png,REPLACE,86,GOOD
+volleyball\test\damaged\replace\Screenshot 2026-11-13 234027.png,REPLACE,0,REPLACE
+volleyball\test\damaged\replace\Screenshot 2026-11-13 234057.png,REPLACE,0,REPLACE
+volleyball\test\damaged\replace\Screenshot 2026-11-13 234215.png,REPLACE,64,POOR
+volleyball\test\damaged\replace\Screenshot 2026-11-13 234441.png,REPLACE,4,REPLACE
+volleyball\test\damaged\replace\Screenshot 2026-11-13 234510.png,REPLACE,98,GOOD
+volleyball\test\damaged\replace\Screenshot 2026-11-13 234655.png,REPLACE,0,REPLACE

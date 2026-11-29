@@ -9,6 +9,7 @@
  *   GET  /active                 staff: live active borrows with enrollment no. and borrow window
  *   GET  /on-loan                coordinator: Borrow Queue "On loan" list (lent, not yet submitted)
  *   POST /submitted              coordinator: student handed everything back → Completed / Completed late
+ *   POST /kits/:groupId/return   coordinator: return a whole kit, one condition choice per item
  *   GET  /mine/history           student: full borrow history
  *   POST /mine/seen              student: clear the "approved" badge
  *   GET  /mine/late              student: loans past their return time (Late submission pop-up)
@@ -19,6 +20,7 @@ import { asyncHandler } from '../../middleware/async.js';
 import { requireAuth, requireRole } from '../../middleware/auth.js';
 import { badRequest } from '../../middleware/errors.js';
 import * as desk from './deskService.js';
+import { returnKit } from './service.js';
 
 export const borrowDeskRouter = Router();
 
@@ -59,6 +61,23 @@ borrowDeskRouter.post('/submitted', ...coordinatorOnly, asyncHandler(async (req,
   const r = submittedSchema.safeParse(req.body);
   if (!r.success) throw badRequest(r.error.issues.map((i) => i.message).join('; '));
   res.json(await desk.markSubmitted(r.data.txnIds, req.user!.userId));
+}));
+
+const kitReturnSchema = z.object({
+  items: z.array(z.object({
+    borrowTxnId: z.string().uuid(),
+    mode: z.enum(['scan', 'manual', 'dismiss']),
+    score: z.number().min(0).max(100).optional(),
+    label: z.enum(['GOOD', 'WORN', 'DAMAGED']).optional(),
+  })).min(1).max(50),
+});
+
+borrowDeskRouter.post('/kits/:groupId/return', ...coordinatorOnly, asyncHandler(async (req, res) => {
+  const groupId = req.params.groupId;
+  if (!groupId) throw badRequest('Missing groupId');
+  const r = kitReturnSchema.safeParse(req.body);
+  if (!r.success) throw badRequest(r.error.issues.map((i) => i.message).join('; '));
+  res.json(await returnKit(groupId, r.data.items, req.user!.userId));
 }));
 
 borrowDeskRouter.get('/active', ...staffRead, asyncHandler(async (_req, res) => {

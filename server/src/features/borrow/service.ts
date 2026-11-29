@@ -20,6 +20,9 @@ function mapDbError(e: unknown): AppError {
       if (e.constraint === 'uq_one_open_borrow_request') {
         return conflict('You already have a pending request. Wait for it to be reviewed before submitting another.', 'DUPLICATE');
       }
+      if (e.constraint === 'uq_one_active_borrow_registered') {
+        return conflict('This student already has an active borrow. It must be returned before lending again.', 'ACTIVE_BORROW');
+      }
       return conflict('That conflicts with an existing record.', 'DUPLICATE');
     }
     if (e.code === '23503') return badRequest('Referenced item does not exist.', 'FK');
@@ -47,6 +50,17 @@ async function notifyStaff(type: import('../../db/index.js').NotificationType, t
       article_id: refs.articleId ?? null,
     })),
   ).execute();
+}
+
+/** Used by kitBorrowService for its single "new kit request" notification. */
+export const notifyStaffPublic = (...args: Parameters<typeof notifyStaff>) => notifyStaff(...args);
+
+/** "Cricket" when the request group is a kit (migration 034), otherwise null. */
+async function kitSportOfGroup(groupId: string): Promise<string | null> {
+  const r = await db.selectFrom('borrow_request as br')
+    .innerJoin('sport_category as sc', 'sc.sport_category_id', 'br.kit_sport_category_id')
+    .select('sc.name').where('br.request_group_id', '=', groupId).executeTakeFirst();
+  return r?.name ?? null;
 }
 
 async function notifyStudent(type: import('../../db/index.js').NotificationType, userId: string, title: string, body: string, refs: Partial<{
@@ -160,8 +174,10 @@ export async function listQueue() {
     .innerJoin('app_user as u', 'u.user_id', 'br.requested_by')
     .leftJoin('v_article_availability as va', 'va.equipment_type_id', 'br.equipment_type_id')
     .leftJoin('v_client_reputation as cr', 'cr.user_id', 'br.requested_by')
+    .leftJoin('sport_category as ks', 'ks.sport_category_id', 'br.kit_sport_category_id')
     .select([
       'br.borrow_request_id', 'br.request_group_id',
+      'br.kit_sport_category_id', 'ks.name as kit_sport_name',
       'br.requested_start_at', 'br.requested_return_at', 'br.submitted_at',
       'br.equipment_type_id', 'et.name as equipment_type_name',
       'et.lending_unit', 'et.max_borrow_duration_minutes',
@@ -256,12 +272,20 @@ export async function approveGroup(groupId: string, coordinatorId: string) {
       .where('status', '=', 'PENDING')
       .execute();
 
+    const kitSport = await kitSportOfGroup(groupId);
     await notifyStudent('BORROW_APPROVED', rows[0]!.requested_by,
-      'Your borrow request was approved',
-      'Bring your ID card to the sports office to collect your equipment.',
+      kitSport ? `Your ${kitSport} kit borrow was approved` : 'Your borrow request was approved',
+      kitSport
+        ? `Bring your university card to the sports office on ${karachiDateLabel(first.requested_start_at)} to collect it. Window: ${karachiTimeLabel(first.requested_start_at)} – ${karachiTimeLabel(first.requested_return_at)}.`
+        : 'Bring your ID card to the sports office to collect your equipment.',
       { borrowRequestId: rows[0]!.borrow_request_id });
   } catch (e) { throw mapDbError(e); }
 }
+
+const karachiDateLabel = (d: Date | string) =>
+  new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Karachi', weekday: 'short', day: 'numeric', month: 'short' }).format(new Date(d));
+const karachiTimeLabel = (d: Date | string) =>
+  new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Karachi', hour: 'numeric', minute: '2-digit' }).format(new Date(d));
 
 // Every lend path: no Sat/Sun, and not once the borrow window has ended.
 function assertLendableWindow(agreedStartAt: string, agreedReturnAt: string) {
@@ -325,9 +349,12 @@ export async function lendPlatformGroup(input: {
 
     // Notify student that equipment has been lent
     if (rows[0]?.requested_by) {
+      const kitSport = await kitSportOfGroup(input.groupId);
       await notifyStudent('BORROW_APPROVED', rows[0].requested_by,
-        'Your equipment has been lent',
-        'Your equipment has been handed out. Please return it by the agreed time.',
+        kitSport ? `Your ${kitSport} kit has been lent` : 'Your equipment has been lent',
+        kitSport
+          ? `Your ${kitSport} kit has been handed out. Please return every item by ${karachiTimeLabel(input.agreedReturnAt)}.`
+          : 'Your equipment has been handed out. Please return it by the agreed time.',
         { borrowRequestId: rows[0].borrow_request_id });
     }
 
@@ -566,7 +593,9 @@ function scoreToLabel(score: number, good = 70, worn = 40): ConditionLabel {
 
 export async function returnArticles(txnId: string, input: {
   articleIds: string[]; mode: 'scan' | 'manual' | 'dismiss'; score?: number; label?: ConditionLabel;
-}, coordinatorId: string, opts: { source?: 'RETURN' | 'SUBMITTED' } = {}) {
+}, coordinatorId: string, opts: { source?: 'RETURN' | 'SUBMITTED' | 'KIT_RETURN'; quiet?: boolean } = {}) {
+  // quiet = the caller (deskService.returnKit) sends one combined set of
+  // notifications for the whole kit instead of one per item.
   // SUBMITTED = the Coordinator pressed "Submitted" in the Borrow Queue: the
   // student handed everything back. Outcome per returnOutcome():
   // COMPLETED_EARLY / COMPLETED / COMPLETED_LATE.
@@ -656,12 +685,14 @@ export async function returnArticles(txnId: string, input: {
         actor_user_id: txn.borrower_user_id,
         equipment_type_id: txn.equipment_type_id,
         outcome: finalStatus,
-        snapshot: JSON.stringify({ articleIds: input.articleIds, mode: input.mode, ...(submitted ? { source: 'SUBMITTED', submittedBy: coordinatorId } : {}) }),
+        snapshot: JSON.stringify({ articleIds: input.articleIds, mode: input.mode, ...(submitted ? { source: 'SUBMITTED', submittedBy: coordinatorId } : {}), ...(opts.source === 'KIT_RETURN' ? { source: 'KIT_RETURN', returnedBy: coordinatorId } : {}) }),
       }).execute();
     }
     // Guests have no history entry — HIST-08/09 scope Usage History to
     // registered users; guest transactions remain deliberately unlinked
     // (BORROW-25) and are audited via borrow_transaction itself.
+
+    if (opts.quiet) return { status: finalStatus };
 
     if (input.mode === 'dismiss' && !submitted) {
       await notifyStaff('RETURN_CONDITION_UNVERIFIED', 'Return condition not verified',
@@ -709,4 +740,86 @@ export async function checkOverdueBorrows() {
     }
   }
   return overdue.length;
+}
+
+// ── kit return (one action, a condition choice per item) ──
+// Closes every transaction of one kit. Each item keeps its own
+// scan / manual / skip-check choice (same rules as returnArticles), but the
+// student and staff get ONE set of notifications for the whole kit, and
+// v_client_reputation counts the kit as one borrow (migration 034).
+export type KitReturnItem = {
+  borrowTxnId: string; mode: 'scan' | 'manual' | 'dismiss'; score?: number; label?: ConditionLabel;
+};
+
+export async function returnKit(groupId: string, items: KitReturnItem[], coordinatorId: string) {
+  const txns = await db.selectFrom('borrow_transaction as bt')
+    .innerJoin('borrow_request as br', 'br.borrow_request_id', 'bt.borrow_request_id')
+    .innerJoin('equipment_type as et', 'et.equipment_type_id', 'bt.equipment_type_id')
+    .leftJoin('sport_category as ks', 'ks.sport_category_id', 'br.kit_sport_category_id')
+    .select(['bt.borrow_txn_id', 'bt.status', 'bt.agreed_return_at', 'bt.borrower_user_id',
+      'br.kit_sport_category_id', 'ks.name as kit_sport_name', 'et.name as equipment_type_name'])
+    .where('br.request_group_id', '=', groupId)
+    .execute();
+  if (txns.length === 0) throw notFound('Kit loan not found.');
+  if (txns.some((t) => t.kit_sport_category_id === null)) throw badRequest('This loan is not a kit borrow.', 'NOT_KIT');
+
+  const open = txns.filter((t) => ['ACTIVE', 'OVERDUE', 'INCOMPLETE'].includes(t.status));
+  if (open.length === 0) throw conflict('This kit has already been returned.', 'ALREADY_RETURNED');
+
+  // Validate everything before touching any row, so a bad entry can't leave the kit half-returned.
+  const byTxn = new Map(items.map((i) => [i.borrowTxnId, i]));
+  for (const t of open) {
+    const it = byTxn.get(t.borrow_txn_id);
+    if (!it) throw badRequest(`Choose a condition for ${t.equipment_type_name}.`, 'CONDITION_REQUIRED');
+    if (it.mode === 'scan' && (it.score === undefined || it.score < 0 || it.score > 100)) {
+      throw badRequest(`Enter a health score (0–100) for ${t.equipment_type_name}.`, 'SCORE_REQUIRED');
+    }
+    if (it.mode === 'manual' && !it.label) throw badRequest(`Choose Good, Worn or Damaged for ${t.equipment_type_name}.`, 'LABEL_REQUIRED');
+  }
+  const foreign = items.filter((i) => !open.some((t) => t.borrow_txn_id === i.borrowTxnId));
+  if (foreign.length > 0) throw badRequest('One or more items do not belong to this kit loan.', 'NOT_IN_KIT');
+
+  const results: Array<{ borrowTxnId: string; status: string }> = [];
+  for (const t of open) {
+    const it = byTxn.get(t.borrow_txn_id)!;
+    const outstanding = await db.selectFrom('borrow_transaction_article').select('article_id')
+      .where('borrow_txn_id', '=', t.borrow_txn_id).where('returned_at', 'is', null).execute();
+    if (outstanding.length === 0) continue;
+    const r = await returnArticles(t.borrow_txn_id, {
+      articleIds: outstanding.map((a) => a.article_id), mode: it.mode, score: it.score, label: it.label,
+    }, coordinatorId, { source: 'KIT_RETURN', quiet: true });
+    results.push({ borrowTxnId: t.borrow_txn_id, status: r.status });
+  }
+
+  const order = ['COMPLETED_DAMAGED', 'COMPLETED_LATE', 'COMPLETED', 'COMPLETED_EARLY'];
+  const outcome = (order.find((o) => results.some((r) => r.status === o)) ?? 'COMPLETED') as
+    'COMPLETED' | 'COMPLETED_EARLY' | 'COMPLETED_LATE' | 'COMPLETED_DAMAGED';
+
+  // One set of notifications for the whole kit.
+  const first = open[0]!;
+  const sport = first.kit_sport_name ?? 'kit';
+  const studentId = first.borrower_user_id;
+  const isLate = Date.now() > new Date(first.agreed_return_at).getTime();
+  const damagedCount = results.filter((r) => r.status === 'COMPLETED_DAMAGED').length;
+  const skipped = items.filter((i) => i.mode === 'dismiss');
+
+  if (skipped.length > 0) {
+    await notifyStaff('RETURN_CONDITION_UNVERIFIED', 'Return condition not verified',
+      `${skipped.length} item${skipped.length > 1 ? 's' : ''} of a returned ${sport} kit ${skipped.length > 1 ? 'were' : 'was'} returned without a condition check.`,
+      { borrowTxnId: skipped[0]!.borrowTxnId });
+  }
+  if (isLate && studentId) {
+    await notifyStaff('BORROW_OVERDUE_COORDINATOR', 'Kit returned late',
+      `A student returned the ${sport} kit after the agreed time.`, { borrowTxnId: first.borrow_txn_id, subjectUserId: studentId });
+    await notifyStudent('BORROW_OVERDUE_CLIENT', studentId, `Your ${sport} kit return was late`,
+      'Your return was recorded after the agreed return time. Repeated late returns affect your standing.',
+      { borrowTxnId: first.borrow_txn_id });
+    const rep = await getReputation(studentId);
+    if (rep.lateReturns === BAD_SPORT_THRESHOLD) {
+      await notifyStaff('BAD_SPORT_FLAGGED', 'Student flagged: repeated late returns',
+        `A student has reached ${BAD_SPORT_THRESHOLD} late returns.`, { subjectUserId: studentId });
+    }
+  }
+
+  return { outcome, damagedCount, transactions: results };
 }

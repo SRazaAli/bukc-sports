@@ -1,0 +1,30 @@
+{
+  "equipment_type": "volleyball",
+  "tau": 0.2554,
+  "d_severe": 0.5262,
+  "w_severity": 0.5,
+  "w_coverage": 0.5,
+  "coverage_full": 0.4,
+  "thresholds": {
+    "good": 80,
+    "fair": 75,
+    "poor": 25
+  },
+  "blur_threshold": 60.0,
+  "type_min_similarity": -0.0939,
+  "source": "calibrate",
+  "created_at": "2026-11-29T10:12:52+00:00",
+  "stats": {
+    "n_healthy": 11,
+    "n_damaged": 18,
+    "auroc_healthy_vs_damaged": 0.851,
+    "spearman_score_vs_grade": 0.759,
+    "label_accuracy": 0.69,
+    "mean_score_by_grade": {
+      "GOOD": 96.9,
+      "FAIR": 76.2,
+      "POOR": 35.0,
+      "REPLACE": 31.5
+    }
+  }
+}

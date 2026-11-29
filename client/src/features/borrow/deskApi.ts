@@ -8,6 +8,7 @@ import { api } from '../../lib/api.js';
 export interface ReadyGroup {
   groupId: string; studentId: string; studentName: string; studentEmail: string;
   enrollmentNo: string | null; department: string | null; approvedAt: string | null;
+  kitSportName: string | null;
   startAt: string; returnAt: string;
   items: Array<{ borrowRequestId: string; equipmentTypeId: number; equipmentTypeName: string; lendingUnit: 'SINGLE' | 'PAIR'; availableUnits: number }>;
   lendable: boolean; reason: 'TOO_EARLY' | 'WINDOW_PASSED' | 'WEEKEND' | null; message: string | null;
@@ -20,6 +21,7 @@ export interface ActiveLoan {
   equipment_type_name: string; borrower_user_id: string | null; borrower_name: string | null; borrower_email: string | null;
   enrollment_no: string | null; department: string | null; guest_name: string | null; guest_id_number: string | null;
   barcodes: string | null; lent_by_name: string | null;
+  request_group_id: string | null; kit_sport_name: string | null;
 }
 
 export type HistoryStage =
@@ -30,6 +32,7 @@ export interface HistoryRow {
   requested_start_at: string; requested_return_at: string; submitted_at: string; decided_at: string | null;
   rejection_reason: string | null; equipment_type_name: string;
   txn_status: string | null; actual_start_at: string | null; agreed_return_at: string | null; actual_return_at: string | null; barcodes: string | null;
+  kit_sport_name: string | null;
 }
 export interface LateLoan { borrow_txn_id: string; equipment_type_name: string; agreed_return_at: string; barcodes: string | null }
 
@@ -37,6 +40,7 @@ export interface LateLoan { borrow_txn_id: string; equipment_type_name: string; 
 export interface OnLoanGroup {
   key: string; txnIds: string[]; borrowerName: string; borrowerEmail: string | null; enrollmentNo: string | null;
   department: string | null; isGuest: boolean; guestIdNumber: string | null; path: string;
+  kitSportName: string | null; requestGroupId: string | null;
   startAt: string; returnAt: string; items: Array<{ equipmentTypeName: string; barcodes: string | null }>;
   overdue: boolean; windowEnded: boolean;
 }
@@ -44,6 +48,15 @@ export const listOnLoan = () => api<{ loans: OnLoanGroup[]; now: string }>('/api
 export const markSubmitted = (txnIds: string[]) =>
   api<{ outcome: 'COMPLETED' | 'COMPLETED_EARLY' | 'COMPLETED_LATE' | 'COMPLETED_DAMAGED'; transactions: Array<{ borrowTxnId: string; status: string }> }>(
     '/api/borrow-desk/submitted', { method: 'POST', body: { txnIds } });
+
+/** Return kit: one action, one condition choice per item (transaction). */
+export interface KitReturnItem { borrowTxnId: string; mode: 'scan' | 'manual' | 'dismiss'; score?: number; label?: 'GOOD' | 'WORN' | 'DAMAGED' }
+export const returnKit = (groupId: string, items: KitReturnItem[]) =>
+  api<{ outcome: 'COMPLETED' | 'COMPLETED_EARLY' | 'COMPLETED_LATE' | 'COMPLETED_DAMAGED'; damagedCount: number; transactions: Array<{ borrowTxnId: string; status: string }> }>(
+    `/api/borrow-desk/kits/${groupId}/return`, { method: 'POST', body: { items } });
+
+/** "Kit borrow — Cricket" */
+export const kitTitle = (sport: string) => `Kit borrow — ${sport}`;
 
 export const getBadges = () => api<{ borrowQueue?: number; myBorrowRequests?: number; equipmentAlerts?: number }>('/api/borrow-desk/badges');
 export const getDeskOverview = () => api<DeskOverview>('/api/borrow-desk/overview');
