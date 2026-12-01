@@ -235,6 +235,8 @@ export type NotificationType =
 export interface BorrowRequestTable {
   borrow_request_id: Generated<string>;
   request_group_id: ColumnType<string, string | undefined, string>;
+  /** Set on every row of a kit request (migration 034); NULL for individual items. */
+  kit_sport_category_id: ColumnType<number | null, number | null | undefined, number | null>;
   requested_by: string;
   equipment_type_id: number;
   requested_start_at: Timestamp;

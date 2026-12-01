@@ -319,7 +319,14 @@ async function issueOtp(userId: string, purpose: 'RESET' | 'CHANGE_CONFIRM'): Pr
 // token, so guessing needs its own ceiling per issued code, not just a cap
 // on how many codes get sent. A burned/exceeded code requires a fresh
 // request; that's intentional, not a bug.
-async function verifyOtp(userId: string, purpose: 'RESET' | 'CHANGE_CONFIRM', otp: string): Promise<void> {
+//
+// `consume: false` checks the code without marking it used (forgot-password
+// step 2, "verify code" before the new-password screen). Wrong guesses still
+// count toward OTP_MAX_ATTEMPTS either way, so the check-only path can't be
+// used to brute-force around the limit.
+async function verifyOtp(
+  userId: string, purpose: 'RESET' | 'CHANGE_CONFIRM', otp: string, { consume = true }: { consume?: boolean } = {},
+): Promise<void> {
   const tok = await db.selectFrom('password_reset_token')
     .select(['token_id', 'token_hash', 'expires_at', 'used_at', 'failed_attempts'])
     .where('user_id', '=', userId).where('purpose', '=', purpose)
@@ -335,6 +342,7 @@ async function verifyOtp(userId: string, purpose: 'RESET' | 'CHANGE_CONFIRM', ot
       .where('token_id', '=', tok.token_id).execute();
     throw badRequest('This code is invalid or has expired. Request a new one.');
   }
+  if (!consume) return;
   await db.updateTable('password_reset_token').set({ used_at: sql<Date>`now()` })
     .where('token_id', '=', tok.token_id).execute();
 }
@@ -424,7 +432,17 @@ export async function requestPasswordReset(email: string, ip?: string): Promise<
   return config.NODE_ENV === 'production' ? {} : { devOtp: otp };
 }
 
-// ── AUTH-18, step 2: consume the OTP, set the new password ──
+// ── AUTH-18, step 2: check the OTP WITHOUT consuming it, so the UI can gate
+// the new-password screen behind a valid code. The same code is checked
+// again (and consumed) by resetPassword in step 3. Same generic error for an
+// unknown email or a wrong code — no enumeration signal.
+export async function verifyResetCode(email: string, otp: string): Promise<void> {
+  const user = await db.selectFrom('app_user').select(['user_id']).where('email', '=', email).executeTakeFirst();
+  if (!user) throw badRequest('This code is invalid or has expired. Request a new one.');
+  await verifyOtp(user.user_id, 'RESET', otp, { consume: false });
+}
+
+// ── AUTH-18, step 3: consume the OTP, set the new password ──
 export async function resetPassword(email: string, otp: string, newPassword: string): Promise<void> {
   const user = await db.selectFrom('app_user').select(['user_id', 'full_name']).where('email', '=', email).executeTakeFirst();
   // Same generic error whether the email is unknown or the code is wrong —

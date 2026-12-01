@@ -45,27 +45,28 @@ borrowRouter.get('/requests/mine', ...student, asyncHandler(async (req, res) => 
   res.json({ requests: await svc.listMyRequests(req.user!.userId) });
 }));
 
-// Kit borrow — one request per equipment type in a sport, wrapped in a
-// transaction. Must be registered BEFORE the parameterised /requests/:id
-// routes so Express does not match "kit" as a borrow request ID.
+// Kit borrow — its own rules (1 hr / 1 hr 30 min / 2 hr only, per-item limits
+// ignored), one request per equipment type sharing one request group.
+// Must be registered BEFORE the parameterised /requests/:id routes so Express
+// does not match "kit" as a borrow request ID.
+const kitRequestSchema = z.object({
+  sportCategoryId: z.coerce.number().int().positive(),
+  requestedStartAt: z.string().datetime(),
+  requestedReturnAt: z.string().datetime(),
+});
 borrowRouter.post('/requests/kit', ...student, asyncHandler(async (req, res) => {
-  const { sportCategoryId, requestedStartAt, requestedReturnAt } = req.body as {
-    sportCategoryId?: number;
-    requestedStartAt?: string;
-    requestedReturnAt?: string;
-  };
-  if (!sportCategoryId || !requestedStartAt || !requestedReturnAt) {
-    throw badRequest('sportCategoryId, requestedStartAt and requestedReturnAt are required.');
-  }
+  const input = parse(kitRequestSchema, req.body);
   const result = await submitKitBorrowRequest({
-    sportCategoryId: Number(sportCategoryId),
-    requestedStartAt: new Date(requestedStartAt),
-    requestedReturnAt: new Date(requestedReturnAt),
+    sportCategoryId: input.sportCategoryId,
+    requestedStartAt: new Date(input.requestedStartAt),
+    requestedReturnAt: new Date(input.requestedReturnAt),
     studentUserId: req.user!.userId,
   });
   res.status(201).json({
-    message: `Kit requested: ${result.typeNames.join(', ')}.`,
+    message: `Kit borrow requested for ${result.sportName}. A coordinator will review it.`,
+    requestGroupId: result.requestGroupId,
     requestIds: result.requestIds,
+    items: result.typeNames,
   });
 }));
 

@@ -7,6 +7,8 @@ export interface MyRequest {
 }
 export interface QueueItem {
   borrow_request_id: string; request_group_id: string;
+  /** Set when the request is a kit borrow (all rows of the kit share it). */
+  kit_sport_category_id: number | null; kit_sport_name: string | null;
   requested_start_at: string; requested_return_at: string; submitted_at: string;
   equipment_type_id: number; equipment_type_name: string;
   lending_unit: 'SINGLE' | 'PAIR'; max_borrow_duration_minutes: number;
@@ -20,6 +22,8 @@ export interface QueueGroup {
   items: QueueItem[];
   submittedAt: string; // earliest submitted_at in group
   isBadSport: boolean;
+  /** "Cricket" for a kit borrow, null for individual items. */
+  kitSportName: string | null;
 }
 export interface ActiveBorrow {
   borrow_txn_id: string; status: string; agreed_return_at: string; actual_start_at: string;

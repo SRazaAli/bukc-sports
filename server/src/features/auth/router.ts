@@ -106,6 +106,13 @@ authRouter.post('/forgot-password', asyncHandler(async (req, res) => {
   res.json({ devOtp, message: 'If that email is registered, a reset code is on its way.' });
 }));
 
+// Check-only: confirms the code is valid without using it up (UI step 2).
+authRouter.post('/verify-reset-code', asyncHandler(async (req, res) => {
+  const { email, otp } = parse(v.verifyResetCodeSchema, req.body);
+  await svc.verifyResetCode(email, otp);
+  res.json({ message: 'Code verified.' });
+}));
+
 authRouter.post('/reset-password', asyncHandler(async (req, res) => {
   const { email, otp, newPassword } = parse(v.resetPasswordSchema, req.body);
   await svc.resetPassword(email, otp, newPassword);

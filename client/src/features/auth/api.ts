@@ -91,6 +91,10 @@ export function forgotPassword(email: string) {
   return api<{ message: string }>('/api/auth/forgot-password', { method: 'POST', body: { email } });
 }
 
+export function verifyResetCode(email: string, otp: string) {
+  return api<{ message: string }>('/api/auth/verify-reset-code', { method: 'POST', body: { email, otp } });
+}
+
 export function resetPassword(email: string, otp: string, newPassword: string) {
   return api<{ message: string }>('/api/auth/reset-password', {
     method: 'POST',

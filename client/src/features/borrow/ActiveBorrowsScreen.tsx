@@ -14,12 +14,17 @@
  * Each row shows the student (name, enrollment no.), the equipment + barcode,
  * the borrow window and a live "Currently out" timer that turns into a red
  * "Overtime" timer once the return time passes. Refreshes every minute.
+ *
+ * A kit borrow (several transactions sharing one request group) is shown as
+ * ONE row "Kit borrow — <sport>" with every barcode, and is closed with
+ * "Return kit" (a condition per item) — see KitReturnPanel.
  */
 import { useEffect, useState, useCallback } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../lib/auth.js';
 import { getTransaction, returnArticles, type TxnDetail } from './api.js';
-import { formatDuration, listActiveDetailed, type ActiveLoan } from './deskApi.js';
+import { formatDuration, kitTitle, listActiveDetailed, type ActiveLoan } from './deskApi.js';
+import { KitReturnPanel, type KitReturnTarget } from './KitReturnPanel.js';
 import { ApiRequestError } from '../../lib/api.js';
 import { HideInAppShell } from '../../components/AppShellContext.js';
 import { useBackStep } from '../../components/backStack.js';
@@ -46,6 +51,27 @@ const fmtClock = (iso: string) => new Date(iso).toLocaleTimeString('en-US', { ho
 
 function errMsg(e: unknown) { return e instanceof ApiRequestError ? e.body.error : 'Something went wrong.'; }
 
+/** One table row: a single loan, or every transaction of one kit. */
+interface LoanRow { key: string; lead: ActiveLoan; all: ActiveLoan[]; kitSportName: string | null }
+function toRows(loans: ActiveLoan[]): LoanRow[] {
+  const out: LoanRow[] = [];
+  const kits = new Map<string, LoanRow>();
+  for (const l of loans) {
+    if (l.kit_sport_name && l.request_group_id) {
+      const k = kits.get(l.request_group_id);
+      if (k) { k.all.push(l); continue; }
+      const row = { key: l.request_group_id, lead: l, all: [l], kitSportName: l.kit_sport_name };
+      kits.set(l.request_group_id, row); out.push(row);
+    } else out.push({ key: l.borrow_txn_id, lead: l, all: [l], kitSportName: null });
+  }
+  return out;
+}
+const kitTarget = (r: LoanRow): KitReturnTarget => ({
+  groupId: r.key, sportName: r.kitSportName!, borrowerName: r.lead.borrower_name ?? '—',
+  subtitle: r.lead.enrollment_no ?? r.lead.borrower_email ?? '', returnAt: r.lead.agreed_return_at,
+  items: r.all.map((t) => ({ borrowTxnId: t.borrow_txn_id, equipmentTypeName: t.equipment_type_name, barcodes: t.barcodes })),
+});
+
 export default function ActiveBorrowsScreen() {
   const { user, loading, logout } = useAuth();
   const navigate = useNavigate();
@@ -54,6 +80,7 @@ export default function ActiveBorrowsScreen() {
   const [detail, setDetail] = useState<TxnDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [kitReturn, setKitReturn] = useState<KitReturnTarget | null>(null);
 
   const load = useCallback(async () => {
     try { const r = await listActiveDetailed(); setRows(r.transactions); } catch (e) { setError(errMsg(e)); }
@@ -66,6 +93,7 @@ export default function ActiveBorrowsScreen() {
   }, [load]);
   // Go back (top right) closes the return panel opened from the list.
   useBackStep(!!detail, () => setDetail(null));
+  useBackStep(!!kitReturn, () => setKitReturn(null));
 
   async function open(txnId: string) {
     try { setDetail(await getTransaction(txnId)); setError(null); } catch (e) { setError(errMsg(e)); }
@@ -75,7 +103,8 @@ export default function ActiveBorrowsScreen() {
   if (!user) return <Navigate to="/" replace />;
   if (user.role !== 'COORDINATOR' && user.role !== 'SUPER_ADMIN') return <Navigate to="/home" replace />;
 
-  const overtimeCount = (rows ?? []).filter((r) => now >= new Date(r.agreed_return_at).getTime()).length;
+  const loanRows = toRows(rows ?? []);
+  const overtimeCount = loanRows.filter((r) => now >= new Date(r.lead.agreed_return_at).getTime()).length;
 
   return (
     <div className="abw-ui" style={s.page}>
@@ -117,26 +146,30 @@ export default function ActiveBorrowsScreen() {
             {error && <div style={box.err}>{error}</div>}
             {notice && <div style={box.ok}>{notice}</div>}
 
-            {detail ? (
+            {kitReturn ? (
+              <KitReturnPanel target={kitReturn} onBack={() => setKitReturn(null)}
+                onDone={(m) => { setNotice(m); setError(null); setKitReturn(null); void load(); }} onError={setError} />
+            ) : detail ? (
               <ReturnPanel txn={detail} onBack={() => setDetail(null)}
                 onDone={(m) => { setNotice(m); setError(null); setDetail(null); void load(); }} onError={setError} />
             ) : (
-              <Panel title={`Currently Out${rows?.length ? ` (${rows.length})` : ''}${overtimeCount ? ` · ${overtimeCount} overtime` : ''}`}>
-                {rows === null ? <p style={muted}>Loading…</p> : rows.length === 0 ? (
+              <Panel title={`Currently Out${loanRows.length ? ` (${loanRows.length})` : ''}${overtimeCount ? ` · ${overtimeCount} overtime` : ''}`}>
+                {rows === null ? <p style={muted}>Loading…</p> : loanRows.length === 0 ? (
                   <p style={muted}>Nothing is currently borrowed.</p>
                 ) : (
                   <div style={{ overflowX: 'auto' }}>
                   <table style={table}>
                     <thead><tr><th style={th}>Student</th><th style={th}>Equipment</th><th style={th}>Borrow window</th><th style={th}>Live status</th><th style={th} /></tr></thead>
                     <tbody>
-                      {rows.map((r) => {
+                      {loanRows.map((lr) => {
+                        const r = lr.lead;
                         const due = new Date(r.agreed_return_at).getTime();
                         const out = new Date(r.actual_start_at).getTime();
                         const over = now >= due;
                         const total = Math.max(1, due - out);
                         const pct = Math.min(100, Math.max(0, ((now - out) / total) * 100));
                         return (
-                        <tr key={r.borrow_txn_id} className="abw-row" style={over ? { background: '#FFF5F5' } : undefined}>
+                        <tr key={lr.key} className="abw-row" style={over ? { background: '#FFF5F5' } : undefined}>
                           <td style={td}>
                             <span style={nameTxt}>{r.borrower_name ?? r.guest_name ?? '—'}</span>
                             <span style={subTxt}>
@@ -145,8 +178,18 @@ export default function ActiveBorrowsScreen() {
                             </span>
                           </td>
                           <td style={td}>
-                            <span style={nameTxt}>{r.equipment_type_name}</span>
-                            {r.barcodes && <span style={{ ...subTxt, fontFamily: "'JetBrains Mono', ui-monospace, monospace" }}>{r.barcodes}</span>}
+                            {lr.kitSportName ? (
+                              <>
+                                <span style={nameTxt}>{kitTitle(lr.kitSportName)} <span style={kitTag}>Kit</span></span>
+                                <span style={subTxt}>{lr.all.map((t) => t.equipment_type_name).join(' · ')}</span>
+                                <span style={{ ...subTxt, fontFamily: "'JetBrains Mono', ui-monospace, monospace" }}>{lr.all.map((t) => t.barcodes).filter(Boolean).join(', ')}</span>
+                              </>
+                            ) : (
+                              <>
+                                <span style={nameTxt}>{r.equipment_type_name}</span>
+                                {r.barcodes && <span style={{ ...subTxt, fontFamily: "'JetBrains Mono', ui-monospace, monospace" }}>{r.barcodes}</span>}
+                              </>
+                            )}
                           </td>
                           <td style={td}>
                             <span style={nameTxt}>{fmtDay(r.agreed_start_at)}</span>
@@ -159,10 +202,12 @@ export default function ActiveBorrowsScreen() {
                               <span style={{ ...liveBase, ...badge.ok }}><i style={{ ...dot, background: '#1F7A45' }} className="abw-pulse" />Currently out · {formatDuration(now - out)}</span>
                             )}
                             <span style={barTrack}><span style={{ ...barFill, width: `${over ? 100 : pct}%`, background: over ? '#DC2626' : pct > 80 ? '#D97706' : '#1F7A45' }} /></span>
-                            <span style={subTxt}>{over ? `Was due ${fmtClock(r.agreed_return_at)}` : `${formatDuration(due - now)} left`}{r.status === 'INCOMPLETE' ? ' · partly returned' : ''}</span>
+                            <span style={subTxt}>{over ? `Was due ${fmtClock(r.agreed_return_at)}` : `${formatDuration(due - now)} left`}{lr.all.some((t) => t.status === 'INCOMPLETE') ? ' · partly returned' : ''}</span>
                           </td>
                           <td style={{ ...td, textAlign: 'right' }}>
-                            <button className="abw-btn-primary" style={reviewBtn} onClick={() => open(r.borrow_txn_id)}>Process Return</button>
+                            {lr.kitSportName
+                              ? <button className="abw-btn-primary" style={{ ...reviewBtn, whiteSpace: 'nowrap' }} onClick={() => { setKitReturn(kitTarget(lr)); setError(null); }}>Return kit</button>
+                              : <button className="abw-btn-primary" style={reviewBtn} onClick={() => open(r.borrow_txn_id)}>Process Return</button>}
                           </td>
                         </tr>
                         );
@@ -363,6 +408,7 @@ const ghostBtn: React.CSSProperties = { background: palette.white, color: palett
 const acceptBtn: React.CSSProperties = { background: '#1F7A45', color: '#fff', border: 'none', borderRadius: 9, padding: '9px 18px', fontSize: 14.5, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' };
 const actionRow: React.CSSProperties = { display: 'flex', gap: 10, marginTop: 14, flexWrap: 'wrap' };
 const checkRow: React.CSSProperties = { display: 'flex', alignItems: 'center', gap: 8, fontSize: 14, color: palette.navy900 };
+const kitTag: React.CSSProperties = { display: 'inline-block', marginLeft: 4, background: '#EDE9FE', color: '#5B21B6', borderRadius: 10, padding: '1px 8px', fontSize: 11, fontWeight: 700, verticalAlign: 'middle' };
 const nameTxt: React.CSSProperties = { display: 'block', fontWeight: 600, fontSize: 14, color: palette.navy900 };
 const subTxt: React.CSSProperties = { display: 'block', fontSize: 12, color: palette.slate500, marginTop: 2 };
 const liveBase: React.CSSProperties = { display: 'inline-flex', alignItems: 'center', gap: 6, font: '700 12px Inter, sans-serif', padding: '4px 10px', borderRadius: 999, whiteSpace: 'nowrap' };

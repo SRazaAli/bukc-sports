@@ -107,6 +107,11 @@ export const forgotPasswordSchema = z.object({
   email: z.string().email(),
 });
 
+export const verifyResetCodeSchema = z.object({
+  email: z.string().email(),
+  otp: otpSchema,
+});
+
 export const resetPasswordSchema = z.object({
   email: z.string().email(),
   otp: otpSchema,

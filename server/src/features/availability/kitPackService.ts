@@ -13,6 +13,7 @@
 import { db } from '../../db/index.js';
 import { badgeFor } from './service.js';
 import type { StatusBadge } from './service.js';
+import { KIT_DURATIONS_MINUTES, KIT_DURATION_RULE } from '../borrow/kitBorrowService.js';
 
 export interface KitItem {
   equipmentTypeId: number;
@@ -31,6 +32,9 @@ export interface KitPack {
   kitStatusBadge: 'AVAILABLE' | 'PARTIAL' | 'UNAVAILABLE';
   /** True when kitStatusBadge === 'AVAILABLE' */
   canRequestAll: boolean;
+  /** Kit borrow has its own durations (1 hr / 1 hr 30 min / 2 hr) — per-item limits don't apply. */
+  allowedDurationsMinutes: number[];
+  durationRule: string;
 }
 
 export async function getKitPack(sportCategoryId: number): Promise<KitPack | null> {
@@ -84,5 +88,7 @@ export async function getKitPack(sportCategoryId: number): Promise<KitPack | nul
     items,
     kitStatusBadge,
     canRequestAll: allAvailable,
+    allowedDurationsMinutes: [...KIT_DURATIONS_MINUTES],
+    durationRule: KIT_DURATION_RULE,
   };
 }
