@@ -55,16 +55,18 @@ function isExpired(requestedStartAt: string): boolean {
   return new Date(requestedStartAt).getTime() < Date.now();
 }
 
-// Same rule as the server (deskService.lendWindow): lending opens on the
-// requested day (Pakistan time) and closes at the requested return time.
+// Same rule as the server (deskService.lendWindow): lending opens when the
+// borrow window starts (requested start time, Pakistan time) and closes at the
+// requested return time.
 const karachiDay = (d: Date) =>
   new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Karachi', year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
-function lendState(startIso: string, endIso: string): { ok: boolean; why: string | null; today: boolean } {
-  const now = new Date();
+function lendState(startIso: string, endIso: string, now = new Date()): { ok: boolean; why: string | null; today: boolean } {
   const start = new Date(startIso);
   const today = karachiDay(now) === karachiDay(start);
-  if (karachiDay(now) < karachiDay(start)) {
-    return { ok: false, today, why: `Lending opens on ${fmtDate(startIso)} — when the student brings their university card.` };
+  if (now.getTime() < start.getTime()) {
+    return { ok: false, today, why: today
+      ? `Lending opens at ${fmtTime(startIso)} today, when the borrow window starts.`
+      : `Lending opens on ${fmtDate(startIso)} at ${fmtTime(startIso)}, when the borrow window starts.` };
   }
   if (now.getTime() >= new Date(endIso).getTime()) return { ok: false, today, why: 'The borrow window has passed.' };
   return { ok: true, today, why: null };
@@ -178,6 +180,13 @@ export default function BorrowQueueScreen() {
     const t = window.setInterval(() => { if (document.visibilityState === 'visible') void load(); }, 60_000);
     return () => window.clearInterval(t);
   }, [load]);
+  // Re-check every 15s so "Lend" switches on the moment the borrow window starts
+  // (and off when it ends) without waiting for the next reload.
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const t = window.setInterval(() => setNow(new Date()), 15_000);
+    return () => window.clearInterval(t);
+  }, []);
   // Go back (top right) closes whichever view a button on this page opened.
   useBackStep(!!selectedGroup, () => setSelectedGroup(null));
   useBackStep(!!lendingGroup, () => setLendingGroup(null));
@@ -300,7 +309,12 @@ export default function BorrowQueueScreen() {
                     </tr>
                   </thead>
                   <tbody>
-                    {shownReady.map((g) => (
+                    {shownReady.map((g) => {
+                      // Weekend lock comes from the server; the time window is re-checked live.
+                      const live = lendState(g.startAt, g.returnAt, now);
+                      const canLend = g.reason !== 'WEEKEND' && live.ok;
+                      const lockMsg = g.reason === 'WEEKEND' ? g.message : live.why;
+                      return (
                       <tr key={g.groupId}>
                         <td style={td}>
                           <span style={sName}>{g.studentName}</span>
@@ -310,22 +324,23 @@ export default function BorrowQueueScreen() {
                           <ItemsCell kitSportName={g.kitSportName ?? null} names={g.items.map((i) => i.equipmentTypeName)} count={g.items.length} />
                         </td>
                         <td style={td}>
-                          {fmtDate(g.startAt)}{lendState(g.startAt, g.returnAt).today && <span style={todayTag}>Today</span>}<br />
+                          {fmtDate(g.startAt)}{live.today && <span style={todayTag}>Today</span>}<br />
                           <span style={{ color: '#6b7280', fontSize: 12 }}>{fmtTime(g.startAt)} – {fmtTime(g.returnAt)}</span>
                         </td>
                         <td style={{ ...td, textAlign: 'right', maxWidth: 230 }}>
                           <button
-                            style={g.lendable ? lendBtn : { ...lendBtn, opacity: 0.45, cursor: 'not-allowed' }}
-                            disabled={!g.lendable}
-                            title={g.message ?? 'Check the university card and hand over the equipment'}
+                            style={canLend ? lendBtn : { ...lendBtn, opacity: 0.45, cursor: 'not-allowed' }}
+                            disabled={!canLend}
+                            title={lockMsg ?? 'Check the university card and hand over the equipment'}
                             onClick={() => setLendingGroup(targetFromReady(g))}
                           >
                             {g.kitSportName ? 'Lend kit' : 'Lend'}
                           </button>
-                          {!g.lendable && g.message && <span style={lockNote}>{g.message}</span>}
+                          {!canLend && lockMsg && <span style={lockNote}>{lockMsg}</span>}
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               )}
@@ -508,7 +523,7 @@ function GroupReviewPanel({ group, enrollmentNo, onBack, onDone, onLend, onError
       const what = isKit ? `${kitTitle(group.kitSportName!)} for ${group.studentName}` : `request for ${group.studentName}`;
       onDone(lend.ok
         ? `Approved ${what}. The student has been notified. Use “Lend” under Ready to collect when they bring their university card.`
-        : `Approved ${what}. The student has been notified. It can be lent on ${fmtDate(first.requested_start_at)} when they bring their university card.`);
+        : `Approved ${what}. The student has been notified. It can be lent from ${fmtTime(first.requested_start_at)} on ${fmtDate(first.requested_start_at)} when they bring their university card.`);
     } catch (e) { onError(errMsg(e)); } finally { setBusy(false); }
   }
 

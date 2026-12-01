@@ -6,7 +6,8 @@
  *
  *   1. A coordinator APPROVES a request any time (existing approveGroup).
  *   2. The request then stays visible as "Approved — ready to collect".
- *   3. LENDING happens only on the requested day, when the student is at the
+ *   3. LENDING happens only once the borrow window has started (from the
+ *      requested start time until the return time), when the student is at the
  *      desk with their university card: the coordinator types the enrollment
  *      number printed on the card and it must match the student's account.
  *
@@ -47,9 +48,12 @@ export function lendWindow(start: Date, end: Date, now = new Date()) {
     return { lendable: false, reason: 'WEEKEND' as const,
       message: `${karachiLabel(start)} is a weekend — equipment is not lent on Saturdays or Sundays. Reject it or ask the student to request a weekday.` };
   }
-  if (today < day) {
+  // Lending opens only once the borrow window has started (not just on the day).
+  if (now < start) {
     return { lendable: false, reason: 'TOO_EARLY' as const,
-      message: `This request is for ${karachiLabel(start)}. It can be lent on that day when the student brings their university card.` };
+      message: today === day
+        ? `Lending opens at ${karachiTime(start)} today, when the borrow window starts.`
+        : `This request is for ${karachiLabel(start)}. Lending opens at ${karachiTime(start)} that day, when the borrow window starts.` };
   }
   if (now >= end) {
     return { lendable: false, reason: 'WINDOW_PASSED' as const,
@@ -149,7 +153,7 @@ export async function lendWithCard(groupId: string, input: {
     throw new AppError(422, `The card number ${typed} does not match ${first.full_name}'s enrollment number. Lend only to the student who made the request.`, 'CARD_MISMATCH');
   }
 
-  // 2) only on the requested day, and before the window ends
+  // 2) only once the borrow window has started, and before it ends
   const start = new Date(Math.min(...open.map((r) => new Date(r.requested_start_at).getTime())));
   const end = new Date(Math.max(...open.map((r) => new Date(r.requested_return_at).getTime())));
   const w = lendWindow(start, end);
