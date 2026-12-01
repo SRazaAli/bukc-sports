@@ -70,7 +70,7 @@ All dates and times are campus time (Asia/Karachi).
 
 13. The Coordinator approves or rejects. A rejection always comes with a reason.
 14. If nobody reviews the request before its start time, it becomes **Expired** and you are notified. You can submit a new one.
-15. Once approved, collect it **on the requested day, before your return time**, at the sports office. Bring your **university card**. The Coordinator checks the card's enrollment number against your account and keeps the card until you return the equipment.
+15. Once approved, collect it **during your borrow window (from your start time until your return time)** at the sports office — it cannot be handed over before your start time. Bring your **university card**. The Coordinator checks the card's enrollment number against your account and keeps the card until you return the equipment.
 16. If an approved request isn't collected before its return time, it shows as **Not collected**. You need a new request.
 17. Paired items are handed out and returned **as a pair**.
 
